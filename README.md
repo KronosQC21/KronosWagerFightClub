@@ -13,7 +13,7 @@ Offline story mode only.
 - **Betting with your story-mode cash:** pay an entry fee, win the purse.
 - **Title defences** against ever harder challengers once you are champion.
 - **A crowd** of eight spectators who cheer during fights.
-- **Fight presentation:** countdown, bells, health bars and a win or lose screen.
+- **Fight presentation:** countdown, bells, health bars and a win or lose screen, in a GTA VI sunset style.
 - **No police:** you cannot get a wanted level during a fight.
 
 ## Install

@@ -4,6 +4,7 @@
 // ladder afresh: leaving the venue behind, or starting the game, goes back to the first fighter. Wins, losses and
 // titles are kept in FightClub\fightclub.ini beside the .asi.
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -57,7 +58,13 @@ constexpr float kOpponentKoAt = 0.6f, kPlayerKoAt = 0.4f;
 constexpr Vector3 kVenue{-1506.878784f, 412.353912f, 3.420359f};
 constexpr float kStartRange = 4.f, kRingRadius = 10.f, kForgetRange = 40.f;
 constexpr uint64_t kCountdownMs = 3000, kResultMs = 8000;
-constexpr uint32_t kWhite = 0xFFFFFFFF, kGold = 0xFFC83CFF, kRed = 0xD03030FF, kDark = 0x000000B0;
+constexpr uint64_t kPopMs = 180, kBannerFadeMs = 250;
+constexpr float kTrailPerMs = 0.00025f;  // how fast the pale part of a health bar drains after a hit
+// Colours are 0xRRGGBBAA.
+constexpr uint32_t kWhite = 0xFFFFFFFF, kMuted = 0xD9CFE6FF, kPink = 0xFF4FA3FF, kOrange = 0xFF9A4AFF,
+                   kGold = 0xFFD36BFF, kPurple = 0x8A4FFFFF, kTeal = 0x3FE0D0FF, kGreen = 0x7CE38BFF,
+                   kRed = 0xFF3B5CFF, kInk = 0x140B1FFF, kPanel = 0x140B1FC0;
+constexpr int kImpact = 1, kCondensed = 2;  // drawTextFont's fonts: Impact and Bahnschrift Bold Condensed
 constexpr uint64_t kUnarmedNative = 0x12D191DEF700EF66ull, kHeldNative = 0xA8FED2547BDA3A0Full;
 
 enum class State { Idle, Countdown, Fighting, Over };
@@ -80,8 +87,12 @@ struct {
 } g_bout;
 struct {
     bool won = false;
-    std::string line;
+    std::string line, money;  // money: what was paid or lost, empty when nothing was staked
 } g_result;
+struct {
+    float mine = 1.f, theirs = 1.f;  // what the pale part of each health bar still shows
+    uint64_t at = 0;
+} g_trail;
 bool g_pageUp = false, g_pageDown = false, g_missionStarted = false, g_missionEnded = false;
 
 // ---- the saved file ----------------------------------------------------------------------------------------------
@@ -268,6 +279,18 @@ void stopOpponent() {
 
 void playSound(const wchar_t* name) { audioPlay((g_dir + L"\\" + name).c_str(), 1.f, FALSE); }
 
+// The game's own toast, or ViceHook's message where the game can't show one.
+void notify(const char* text) {
+    if (!hudNotice(VH_NOTICE_TOAST, text, 4.f)) showNotification(text);
+}
+
+// 12500 as "$12,500".
+std::string dollars(int amount) {
+    std::string digits = std::to_string(amount);
+    for (int i = static_cast<int>(digits.size()) - 3; i > 0; i -= 3) digits.insert(i, ",");
+    return "$" + digits;
+}
+
 // ---- the fight ---------------------------------------------------------------------------------------------------
 
 bool spawnOpponent(Ped player) {
@@ -275,7 +298,7 @@ bool spawnOpponent(Ped player) {
     const float heading = ENTITY::GET_ENTITY_HEADING(player) + kPi;  // facing the player
     if (!spawnPed(g_fighter.model, at, heading, &g_opponent)) {
         g_opponent = Ped{};
-        showNotification("Fight Club: the game refused the opponent. See ViceHook.log");
+        notify("Fight Club: the game refused the opponent. See ViceHook.log");
         return false;
     }
     ENTITY::SET_ENTITY_AS_MISSION_ENTITY(g_opponent, TRUE, TRUE);
@@ -289,9 +312,9 @@ bool spawnOpponent(Ped player) {
 void start(uint64_t now) {
     if (g_state != State::Idle) return;
     const Ped player = me();
-    if (!PED::IS_PED_ON_FOOT(player)) return showNotification("Get out of the vehicle first");
-    if (distance(player, kVenue) > kStartRange) return showNotification("Go to the Wager Fight Club first (see your map)");
-    if (PLAYER::GET_PLAYER_WANTED_LEVEL(player) > 0) return showNotification("Lose your wanted level first");
+    if (!PED::IS_PED_ON_FOOT(player)) return notify("Get out of the vehicle first");
+    if (distance(player, kVenue) > kStartRange) return notify("Go to the Wager Fight Club first (see your map)");
+    if (PLAYER::GET_PLAYER_WANTED_LEVEL(player) > 0) return notify("Lose your wanted level first");
     hidePrompt();
     removeOpponent();
     g_fighter = nextFighter();
@@ -306,11 +329,12 @@ void engage(uint64_t now) {
     const Ped player = me();
     if (!exists(g_opponent) || dead(g_opponent) || dead(player)) {
         clearRing();
-        return showNotification("Fight cancelled");
+        return notify("Fight cancelled");
     }
     holster(player);
     holster(g_opponent);
     g_bout = {health(player), maxHealth(player), health(g_opponent), maxHealth(g_opponent)};
+    g_trail = {1.f, 1.f, now};
     TASK::CLEAR_PED_TASKS(g_opponent, TRUE, FALSE);
     TASK::TASK_COMBAT_PED(g_opponent, player, 0, 16, 0, 0);
     takeStake();
@@ -351,15 +375,14 @@ void finish(bool won, std::string line, uint64_t now) {
         writeInt(L"rung", place + 1);
         line += std::string(". Next: ") + kFighters[place].name;
     }
-    if (g_stake && won) {
-        if (moneyAdd(VH_MONEY_WALLET, g_fighter.purse)) line += "   +$" + std::to_string(g_fighter.purse);
-        else line += "   The purse could not be paid";
-    } else if (g_stake) {
-        line += "   -$" + std::to_string(g_stake);
-    }
+    std::string money;
+    if (g_stake && won)
+        money = moneyAdd(VH_MONEY_WALLET, g_fighter.purse) ? "+" + dollars(g_fighter.purse) : "The purse could not be paid";
+    else if (g_stake)
+        money = "-" + dollars(g_stake);
     g_stake = 0;
-    g_result.won = won;
-    g_result.line = line;
+    g_result = {won, line, money};
+    if (!money.empty()) line += "   " + money;
     logLine((std::string("Fight Club: ") + (won ? "won" : "lost") + " against " + g_fighter.name + ": " + line).c_str());
 }
 
@@ -388,7 +411,7 @@ void fight(uint64_t now) {
     const Ped player = me();
     if (!exists(g_opponent)) {
         clearRing();
-        return showNotification("Fight cancelled: the opponent is gone");
+        return notify("Fight cancelled: the opponent is gone");
     }
     if (dead(player)) return finish(false, "You were knocked out", now);
     if (dead(g_opponent)) return finish(true, "Knockout", now);
@@ -402,19 +425,112 @@ void fight(uint64_t now) {
 
 // ---- the screen --------------------------------------------------------------------------------------------------
 
-// A bar holds what is left before the knockout, so an empty bar is a knockout.
-void bar(float x, const char* name, int now, int max, float koAt) {
-    const float share = std::max(0.f, std::min(1.f, (now - max * koAt) / (max * (1.f - koAt))));
-    drawText(name, x, 0.05f, 0.028f, kWhite, 0);
-    drawRect(x, 0.09f, 0.3f, 0.025f, kDark);
-    if (share > 0.f) drawRect(x, 0.09f, 0.3f * share, 0.025f, kRed);
+// Sunset colours, condensed capitals with a dark edge and slanted bars, after the look of GTA VI.
+
+uint32_t fade(uint32_t colour, float alpha) {
+    return (colour & 0xFFFFFF00u) | static_cast<uint32_t>((colour & 0xFFu) * alpha);
 }
-void drawBars() {
-    bar(0.08f, "You", g_bout.mine, g_bout.mineMax, kPlayerKoAt);
-    bar(0.62f, g_fighter.name, g_bout.theirs, g_bout.theirsMax, kOpponentKoAt);
+uint32_t mix(uint32_t a, uint32_t b, float t) {
+    uint32_t out = 0;
+    for (int shift = 0; shift < 32; shift += 8) {
+        const float from = static_cast<float>((a >> shift) & 0xFFu), to = static_cast<float>((b >> shift) & 0xFFu);
+        out |= static_cast<uint32_t>(from + (to - from) * t) << shift;
+    }
+    return out;
 }
-void big(const char* text, float y, float size, uint32_t colour) {
-    drawTextFont(text, 0.5f, y, size, colour, 1, 1);
+
+// Capitals with a dark edge and a drop shadow, so they read over any background.
+void text(std::string s, float x, float y, float size, uint32_t colour, int align, int font = kCondensed) {
+    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const uint32_t edge = fade(kInk, 0.7f * (colour & 0xFFu) / 255.f);
+    const float dx = size * 0.025f, dy = size * 0.04f;
+    drawTextFont(s.c_str(), x - dx, y, size, edge, align, font);
+    drawTextFont(s.c_str(), x + dx, y, size, edge, align, font);
+    drawTextFont(s.c_str(), x, y - dy, size, edge, align, font);
+    drawTextFont(s.c_str(), x + dx * 1.5f, y + dy * 1.5f, size, edge, align, font);
+    drawTextFont(s.c_str(), x, y, size, colour, align, font);
+}
+
+// A centred headline with a second colour behind it, which lands a little large and settles.
+void title(const std::string& s, float y, float size, uint32_t colour, uint32_t behind, uint64_t age) {
+    const float early = 1.f - std::min(age, kPopMs) / static_cast<float>(kPopMs);
+    const float grown = size * (1.f + 0.35f * early * early);
+    y -= (grown - size) / 2.f;
+    text(s, 0.5f + grown * 0.035f, y + grown * 0.055f, grown, behind, 1, kImpact);
+    text(s, 0.5f, y, grown, colour, 1, kImpact);
+}
+
+// A slanted block: skew moves its top edge sideways.
+void quad(float x, float y, float w, float h, float skew, uint32_t colour) {
+    const float xy[] = {x + skew, y, x + w + skew, y, x + w, y + h, x, y + h};
+    drawPoly(xy, 4, colour);
+}
+void gradient(float x, float y, float w, float h, float skew, uint32_t left, uint32_t right) {
+    constexpr int kSteps = 24;
+    const float step = w / kSteps;
+    for (int i = 0; i < kSteps; ++i)  // each slice runs a little under the next, so no seams show
+        quad(x + step * i, y, i + 1 < kSteps ? step * 1.5f : step, h, skew, mix(left, right, i / (kSteps - 1.f)));
+}
+
+// A bar holds what is left before the knockout, so an empty bar is a knockout. The opponent's mirrors yours.
+void bar(bool mine, const char* name, int hp, int max, float koAt, float& trail, float drained, uint64_t time) {
+    const float share = std::max(0.f, std::min(1.f, (hp - max * koAt) / (max * (1.f - koAt))));
+    trail = std::max(share, trail - drained);
+    constexpr float y = 0.172f, w = 0.33f, h = 0.024f, bx = 0.0025f, by = 0.004f;
+    const float x = mine ? 0.06f : 0.61f, skew = mine ? 0.008f : -0.008f;
+    const auto from = [&](float part) { return mine ? x : x + w * (1.f - part); };  // drains towards the outer end
+
+    text(name, mine ? x : x + w, 0.12f, 0.042f, kWhite, mine ? 0 : 2);
+    const long percent = std::max(share > 0.f ? 1L : 0L, std::lround(share * 100.f));
+    text(std::to_string(percent) + "%", mine ? x + w : x, 0.132f, 0.03f, mine ? kPink : kTeal, mine ? 2 : 0);
+
+    quad(x - bx - skew * by / h, y - by, w + 2.f * bx, h + 2.f * by, skew * (h + 2.f * by) / h, fade(kWhite, 0.85f));
+    quad(x, y, w, h, skew, kInk);
+    if (trail > share) quad(from(trail), y, w * trail, h, skew, fade(kWhite, 0.75f));
+    if (share <= 0.f) return;
+    uint32_t left = mine ? kPink : kTeal, right = mine ? kOrange : kPurple;
+    if (share < 0.25f) left = right = (time / 200) % 2 ? kRed : kOrange;  // nearly out: it flashes
+    gradient(from(share), y, w * share, h, skew, left, right);
+}
+void drawBars(uint64_t now) {
+    const float drained = (now - g_trail.at) * kTrailPerMs;
+    g_trail.at = now;
+    bar(true, "You", g_bout.mine, g_bout.mineMax, kPlayerKoAt, g_trail.mine, drained, now);
+    bar(false, g_fighter.name, g_bout.theirs, g_bout.theirsMax, kOpponentKoAt, g_trail.theirs, drained, now);
+    text("vs", 0.5f, 0.155f, 0.05f, kGold, 1, kImpact);
+}
+
+void venuePanel(const Fighter& next) {
+    constexpr float x = 0.29f, y = 0.755f, w = 0.42f, left = x + 0.015f, right = x + w - 0.015f;
+    drawRect(x, y, w, 0.14f, kPanel);
+    gradient(x, y, w, 0.006f, 0.f, kPink, kOrange);
+    text(kName, left, y + 0.015f, 0.028f, kPink, 0);
+    text(std::to_string(readInt(L"wins", 0)) + " wins   " + std::to_string(readInt(L"losses", 0)) + " losses", right,
+         y + 0.015f, 0.028f, kMuted, 2);
+    text(next.name, left, y + 0.043f, 0.052f, kWhite, 0);
+    const std::string place = champion()
+                                  ? "Title defence " + std::to_string(readInt(L"defences", 0) + 1)
+                                  : "Fighter " + std::to_string(rung()) + " of " + std::to_string(kFighterCount);
+    text(place, right, y + 0.058f, 0.03f, kTeal, 2);
+    if (canAfford(next.fee)) {
+        text("Entry " + dollars(next.fee), left, y + 0.101f, 0.03f, kWhite, 0);
+        text("Purse " + dollars(next.purse), left + 0.11f, y + 0.101f, 0.03f, kGreen, 0);
+    } else {
+        text("Short of " + dollars(next.fee) + ": fight for pride", left, y + 0.101f, 0.03f, kOrange, 0);
+    }
+    text("E / A or Page Up", right, y + 0.101f, 0.03f, kMuted, 2);
+}
+
+void resultBanner(uint64_t age) {
+    const float shown = std::min(1.f, age / static_cast<float>(kBannerFadeMs));
+    drawRect(0.f, 0.27f, 1.f, 0.25f, fade(kPanel, shown));
+    gradient(0.f, 0.27f, 1.f, 0.005f, 0.f, fade(kPink, shown), fade(kOrange, shown));
+    gradient(0.f, 0.515f, 1.f, 0.005f, 0.f, fade(kOrange, shown), fade(kPink, shown));
+    if (g_result.won) title("You win", 0.285f, 0.11f, kGold, kPink, age);
+    else title("You lose", 0.285f, 0.11f, kRed, kPurple, age);
+    text(g_result.line, 0.5f, 0.423f, 0.036f, fade(kWhite, shown), 1);
+    if (!g_result.money.empty())
+        text(g_result.money, 0.5f, 0.465f, 0.04f, fade(g_result.money[0] == '+' ? kGreen : kRed, shown), 1);
 }
 
 void waitAtVenue(uint64_t now) {
@@ -439,20 +555,7 @@ void waitAtVenue(uint64_t now) {
     }
     if (away > kStartRange || !PED::IS_PED_ON_FOOT(player)) return hidePrompt();
     const Fighter next = nextFighter();
-    char line[128];
-    if (champion())
-        snprintf(line, sizeof(line), "TITLE DEFENCE %d   vs %s   Wins %d  Losses %d", readInt(L"defences", 0) + 1,
-                 next.name, readInt(L"wins", 0), readInt(L"losses", 0));
-    else
-        snprintf(line, sizeof(line), "WAGER FIGHT CLUB   %s (%d of %d)   Wins %d  Losses %d", next.name, rung(),
-                 kFighterCount, readInt(L"wins", 0), readInt(L"losses", 0));
-    drawText(line, 0.5f, 0.82f, 0.028f, kGold, 1);
-    if (canAfford(next.fee))
-        snprintf(line, sizeof(line), "Entry $%d   Purse $%d   E / A or PAGE UP to fight", next.fee, next.purse);
-    else
-        snprintf(line, sizeof(line), "Not enough cash for the $%d entry: E / A or PAGE UP to fight for pride",
-                 next.fee);
-    drawText(line, 0.5f, 0.855f, 0.024f, kWhite, 1);
+    venuePanel(next);
     if (!g_prompt) g_prompt = hudPrompt((std::string("Fight ") + next.name).c_str());
     if (g_prompt && hudPromptPressed(g_prompt)) start(now);
 }
@@ -486,24 +589,25 @@ void tick(uint64_t now) {
     case State::Countdown:
         if (distance(me(), kVenue) > kRingRadius) {
             clearRing();
-            showNotification("Fight cancelled: you left the ring");
+            notify("Fight cancelled: you left the ring");
         } else if (now - g_since >= kCountdownMs) {
             engage(now);
         } else {
-            big((std::string("vs ") + g_fighter.name).c_str(), 0.3f, 0.05f, kWhite);
-            big(std::to_string((kCountdownMs - (now - g_since) + 999) / 1000).c_str(), 0.37f, 0.12f, kGold);
+            const uint64_t elapsed = now - g_since;
+            title(std::string("vs ") + g_fighter.name, 0.27f, 0.065f, kWhite, kPink, elapsed);
+            title(std::to_string((kCountdownMs - elapsed + 999) / 1000), 0.36f, 0.14f, kGold, kPink, elapsed % 1000);
         }
         break;
     case State::Fighting:
         fight(now);
         if (g_state == State::Idle) break;
-        drawBars();
-        if (g_state == State::Fighting && now - g_since < 1000) big("FIGHT!", 0.35f, 0.12f, kGold);
+        drawBars(now);
+        if (g_state == State::Fighting && now - g_since < 1000)
+            title("Fight!", 0.33f, 0.13f, kGold, kPink, now - g_since);
         break;
     case State::Over:
-        drawBars();
-        big(g_result.won ? "YOU WIN" : "YOU LOSE", 0.3f, 0.1f, g_result.won ? kGold : kRed);
-        drawText(g_result.line.c_str(), 0.5f, 0.42f, 0.03f, kWhite, 1);
+        drawBars(now);
+        resultBanner(now - g_since);
         if (now - g_since >= kResultMs) {
             releasePolice();
             crowdCheers(false);

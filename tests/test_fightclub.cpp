@@ -12,7 +12,7 @@ struct World {
     std::map<uint64_t, bool> gone;
     Vector3 player{};
     uint64_t nextPed = 100;
-    int maxWanted = 5, fights = 0, prompts = 0, cheers = 0, saveHolds = 0;
+    int maxWanted = 5, fights = 0, prompts = 0, cheers = 0, saveHolds = 0, toast = 1, messages = 0;
     int64_t wallet = 10000;
     Hash held = 0;
     uint32_t icon = 0;
@@ -54,9 +54,10 @@ void keyboardHandlerUnregister(KeyboardHandler) {}
 void unloadHandlerRegister(HMODULE, void (*)()) {}
 int eventSubscribe(HMODULE, const char*, VhEventHandler, void*) { return 1; }
 void drawRect(float, float, float, float, uint32_t) {}
-void drawText(const char*, float, float, float, uint32_t, int) {}
+void drawPoly(const float*, int, uint32_t) {}
 void drawTextFont(const char*, float, float, float, uint32_t, int, int) {}
-void showNotification(const char*) {}
+int hudNotice(int, const char*, float) { return fake::w.toast; }
+void showNotification(const char*) { fake::w.messages++; }
 void logLine(const char*) {}
 int audioPlay(const wchar_t*, float, BOOL) { return 1; }
 int audioPlayAt(const wchar_t*, Vector3, float, float, BOOL) { return 2; }
@@ -178,6 +179,10 @@ int main() {
     walkAway();
     key(VK_PRIOR);
     CHECK(!g_opponent.valid());  // no fight away from the venue
+    CHECK(fake::w.messages == 0);  // told by the game's toast
+    fake::w.toast = 0;
+    key(VK_PRIOR);
+    CHECK(fake::w.messages == 1);  // no toast: ViceHook's message instead
     fake::w.player = kVenue;
     key(VK_PRIOR);
     const uint64_t spawned = opponent();
@@ -194,6 +199,8 @@ int main() {
     CHECK(fake::w.saveHolds == 1);
     winNow();
     CHECK(fake::w.wallet == 1150);  // the $250 purse
+    CHECK(g_result.money == "+$250");
+    CHECK(dollars(1250) == "$1,250" && dollars(15000) == "$15,000");
     fightNow();
     CHECK(fake::w.wallet == 900);  // Sal's $250 entry
     onMissionStarted("mission_started", "{}", nullptr);
