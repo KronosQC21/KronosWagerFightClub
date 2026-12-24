@@ -2,7 +2,7 @@
 // challengers. Each fight has an entry fee and a purse in the game's money, and a crowd. Stand at the venue and use
 // the prompt (E or A) or PAGEUP to fight. PAGEDOWN forfeits, or clears the ring between fights. Each visit starts the
 // ladder afresh: leaving the venue behind, or starting the game, goes back to the first fighter. Wins, losses and
-// titles are kept in FightClub\fightclub.ini beside the .asi.
+// titles are kept in FightClub\fightclub.ini beside the .asi. With debug=1 there, HOME moves the venue to the player.
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -55,7 +55,7 @@ constexpr float kPi = 3.14159265f;
 
 // A fighter is knocked out at this share of their full health.
 constexpr float kOpponentKoAt = 0.6f, kPlayerKoAt = 0.4f;
-constexpr Vector3 kVenue{-1506.878784f, 412.353912f, 3.420359f};
+constexpr Vector3 kVenue{-235.696960f, -240.804230f, 4.185072f};  // where the club is unless it has been moved
 constexpr float kStartRange = 4.f, kRingRadius = 10.f, kForgetRange = 40.f;
 constexpr uint64_t kCountdownMs = 3000, kResultMs = 8000;
 constexpr uint64_t kPopMs = 180, kBannerFadeMs = 250;
@@ -94,6 +94,8 @@ struct {
     uint64_t at = 0;
 } g_trail;
 bool g_pageUp = false, g_pageDown = false, g_missionStarted = false, g_missionEnded = false;
+bool g_home = false;
+Vector3 g_venue = kVenue;
 
 // ---- the saved file ----------------------------------------------------------------------------------------------
 
@@ -114,6 +116,14 @@ void writeText(const wchar_t* key, const std::wstring& value) {
 }
 void writeInt(const wchar_t* key, int value) { writeText(key, std::to_wstring(value)); }
 void count(const wchar_t* key) { writeInt(key, readInt(key, 0) + 1); }
+float readFloat(const wchar_t* key, float fallback) {
+    const std::wstring text = readText(key);
+    return text.empty() ? fallback : wcstof(text.c_str(), nullptr);
+}
+// Not "x", "y", "z": a fightclub.ini from before may hold the old spot under those.
+void loadVenue() {
+    g_venue = {readFloat(L"venue_x", kVenue.x), readFloat(L"venue_y", kVenue.y), readFloat(L"venue_z", kVenue.z)};
+}
 
 int rung() { return std::max(1, std::min(readInt(L"rung", 1), kFighterCount)); }
 // A file from before title defences has no "champion": whoever had won the title still holds it.
@@ -211,8 +221,8 @@ float crowdHeading(int i) { return crowdAngle(i) + kPi / 2.f; }  // facing the m
 void gatherCrowd() {
     if (g_crowdTried >= kCrowdSize) return;
     const int i = g_crowdTried++;
-    const Vector3 at{kVenue.x + kCrowdRadius * std::cos(crowdAngle(i)),
-                     kVenue.y + kCrowdRadius * std::sin(crowdAngle(i)), kVenue.z};
+    const Vector3 at{g_venue.x + kCrowdRadius * std::cos(crowdAngle(i)),
+                     g_venue.y + kCrowdRadius * std::sin(crowdAngle(i)), g_venue.z};
     Ped p;
     if (!spawnPed(kCrowd[i], at, crowdHeading(i), &p)) return;
     g_crowd[i] = p;
@@ -313,7 +323,7 @@ void start(uint64_t now) {
     if (g_state != State::Idle) return;
     const Ped player = me();
     if (!PED::IS_PED_ON_FOOT(player)) return notify("Get out of the vehicle first");
-    if (distance(player, kVenue) > kStartRange) return notify("Go to the Wager Fight Club first (see your map)");
+    if (distance(player, g_venue) > kStartRange) return notify("Go to the Wager Fight Club first (see your map)");
     if (PLAYER::GET_PLAYER_WANTED_LEVEL(player) > 0) return notify("Lose your wanted level first");
     hidePrompt();
     removeOpponent();
@@ -339,7 +349,7 @@ void engage(uint64_t now) {
     TASK::TASK_COMBAT_PED(g_opponent, player, 0, 16, 0, 0);
     takeStake();
     playSound(L"bell.wav");
-    g_cheer = audioPlayAt((g_dir + L"\\cheer.wav").c_str(), kVenue, 40.f, 0.6f, TRUE);
+    g_cheer = audioPlayAt((g_dir + L"\\cheer.wav").c_str(), g_venue, 40.f, 0.6f, TRUE);
     crowdCheers(true);
     g_state = State::Fighting;
     g_since = now;
@@ -415,7 +425,7 @@ void fight(uint64_t now) {
     }
     if (dead(player)) return finish(false, "You were knocked out", now);
     if (dead(g_opponent)) return finish(true, "Knockout", now);
-    if (distance(player, kVenue) > kRingRadius) return finish(false, "You left the ring", now);
+    if (distance(player, g_venue) > kRingRadius) return finish(false, "You left the ring", now);
     if (armed(player)) return finish(false, "Fists only: you drew a weapon", now);
     if (armed(g_opponent)) holster(g_opponent);
     scaleDamage(player);
@@ -535,15 +545,15 @@ void resultBanner(uint64_t age) {
 
 void waitAtVenue(uint64_t now) {
     if (!g_marker) {
-        g_marker = mapMarkerAdd(kVenue, VH_MARKER_OBJECTIVE);
+        // The objective style and no mapMarkerColour: a safehouse's style, or a colour, hides it from the full map.
+        g_marker = mapMarkerAdd(g_venue, VH_MARKER_OBJECTIVE);
         if (g_marker) {
             mapMarkerSprite(g_marker, kFistIcon);
-            mapMarkerColour(g_marker, VH_MARKER_COLOUR_RED);
             mapMarkerName(g_marker, kNameLabel);  // after the sprite, which names the marker after itself
         }
     }
     const Ped player = me();
-    const float away = distance(player, kVenue);
+    const float away = distance(player, g_venue);
     if (g_opponent.valid() && away > kForgetRange) removeOpponent();
     if (away > kCrowdFar) {
         dismissCrowd();
@@ -558,6 +568,24 @@ void waitAtVenue(uint64_t now) {
     venuePanel(next);
     if (!g_prompt) g_prompt = hudPrompt((std::string("Fight ") + next.name).c_str());
     if (g_prompt && hudPromptPressed(g_prompt)) start(now);
+}
+
+// Debug (debug=1 in fightclub.ini): the club moves to where the player stands, and stays there.
+void moveVenue() {
+    if (g_state != State::Idle || g_inMission) return notify("Finish the fight or mission first");
+    const Ped player = me();
+    if (!PED::IS_PED_ON_FOOT(player)) return notify("Get out of the vehicle first");
+    g_venue = ENTITY::GET_ENTITY_COORDS(player, TRUE);
+    writeText(L"venue_x", std::to_wstring(g_venue.x));
+    writeText(L"venue_y", std::to_wstring(g_venue.y));
+    writeText(L"venue_z", std::to_wstring(g_venue.z));
+    removeOpponent();
+    dismissCrowd();  // they gather again around the new spot
+    if (g_marker) mapMarkerMove(g_marker, g_venue);
+    char line[96];
+    snprintf(line, sizeof(line), "Fight Club: venue set to %f, %f, %f", g_venue.x, g_venue.y, g_venue.z);
+    logLine(line);
+    notify("Wager Fight Club moved here");
 }
 
 void tick(uint64_t now) {
@@ -580,6 +608,10 @@ void tick(uint64_t now) {
         g_pageUp = false;
         if (!g_inMission) start(now);
     }
+    if (g_home) {
+        g_home = false;
+        if (readInt(L"debug", 0)) moveVenue();
+    }
     // So that no save keeps a stake that may still be refunded or won back.
     if (g_stake) holdGameSaves(2000);
     switch (g_state) {
@@ -587,7 +619,7 @@ void tick(uint64_t now) {
         if (!g_inMission) waitAtVenue(now);
         break;
     case State::Countdown:
-        if (distance(me(), kVenue) > kRingRadius) {
+        if (distance(me(), g_venue) > kRingRadius) {
             clearRing();
             notify("Fight cancelled: you left the ring");
         } else if (now - g_since >= kCountdownMs) {
@@ -623,6 +655,7 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     if (isUp || wasDown) return;
     if (key == VK_PRIOR) g_pageUp = true;
     if (key == VK_NEXT) g_pageDown = true;
+    if (key == VK_HOME) g_home = true;
 }
 void onMissionStarted(const char*, const char*, void*) { g_missionStarted = true; }
 void onMissionEnded(const char*, const char*, void*) { g_missionEnded = true; }
@@ -644,11 +677,12 @@ void setUpFolder() {
 
 void scriptMain() {
     setUpFolder();
+    loadVenue();
     restartLadder();
     textLabelSet(kNameLabel, kName);
     eventSubscribe(g_module, "mission_started", onMissionStarted, nullptr);
     eventSubscribe(g_module, "mission_ended", onMissionEnded, nullptr);
-    logLine("Fight Club 1.3: ready");
+    logLine("Fight Club 1.4: ready");
     for (;;) {
         tick(GetTickCount64());
         WAIT(0);

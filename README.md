@@ -8,7 +8,7 @@ Offline story mode only.
 
 ## What you get
 
-- **A venue on your map**, marked **Wager Fight Club** with a red fist.
+- **A venue on your map**, marked **Wager Fight Club** with a fist.
 - **A ladder of five fighters**, each tougher than the last.
 - **Betting with your story-mode cash:** pay an entry fee, win the purse.
 - **Title defences** against ever harder challengers once you are champion.
@@ -92,7 +92,13 @@ You need Visual Studio 2022 with the C++ tools and its CMake tools. Run `build.b
 tests against a pretend game (no GTA VI needed) and packs `dist\WagerFightClub.zip`.
 
 To change fighters, fees, purses or rules, edit the values at the top of [src/fightclub.cpp](src/fightclub.cpp). The
-venue's position is `kVenue` in the same place.
+venue's default position is `kVenue` in the same place.
+
+### Moving the club (debug)
+
+Add `debug=1` under `[fightclub]` in `FightClub\fightclub.ini`. Then stand on foot where you want the club and press
+**Home**. The spot is saved in that file (`venue_x`, `venue_y`, `venue_z`) and written to `ViceHook.log`. Delete those
+three lines to go back to the default after a restart.
 
 | Path | What it is |
 |---|---|

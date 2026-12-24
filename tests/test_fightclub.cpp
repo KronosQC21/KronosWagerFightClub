@@ -10,7 +10,7 @@ namespace fake {
 struct World {
     std::map<uint64_t, int> hp;
     std::map<uint64_t, bool> gone;
-    Vector3 player{};
+    Vector3 player{}, markerAt{};
     uint64_t nextPed = 100;
     int maxWanted = 5, fights = 0, prompts = 0, cheers = 0, saveHolds = 0, toast = 1, messages = 0;
     int64_t wallet = 10000;
@@ -71,8 +71,8 @@ BOOL moneyAdd(int, int64_t amount) {
 uint32_t holdGameSaves(DWORD) { return fake::w.saveHolds++, 0; }
 int mapMarkerAdd(Vector3, uint32_t) { return 1; }
 BOOL mapMarkerSprite(int, uint32_t sprite) { return fake::w.icon = sprite, TRUE; }
-BOOL mapMarkerColour(int, uint32_t) { return TRUE; }
 BOOL mapMarkerName(int, uint32_t) { return TRUE; }
+BOOL mapMarkerMove(int, Vector3 pos) { return fake::w.markerAt = pos, TRUE; }
 BOOL textLabelSet(uint32_t, const char*) { return TRUE; }
 int hudPrompt(const char*) { return ++fake::w.prompts; }
 BOOL hudPromptPressed(int) { return fake::w.promptPressed; }
@@ -110,6 +110,7 @@ static void setup(const wchar_t* name) {
     fake::w.player = kVenue;
     g_state = State::Idle, g_opponent = Ped{}, g_savedWanted = -1, g_prompt = 0, g_marker = 0;
     g_stake = 0, g_cheer = 0, g_crowdTried = 0, g_inMission = false, g_visiting = false;
+    g_venue = kVenue;
     for (Ped& p : g_crowd) p = Ped{};
     run();
 }
@@ -257,6 +258,27 @@ int main() {
     run();
     CHECK(!champion() && rung() == 1);
     CHECK(readInt(L"titles", 0) == 1 && readInt(L"wins", 0) == 1);
+    tearDown();
+
+    setup(L"move");
+    writeText(L"x", L"1");  // left by an older version: ignored
+    loadVenue();
+    CHECK(g_venue.x == kVenue.x);
+    const Vector3 spot{kVenue.x + 500.f, kVenue.y, kVenue.z};
+    fake::w.player = spot;
+    key(VK_HOME);
+    CHECK(g_venue.x == kVenue.x);  // only with debug=1
+    writeInt(L"debug", 1);
+    key(VK_HOME);
+    CHECK(g_venue.x == spot.x && fake::w.markerAt.x == spot.x);
+    g_venue = kVenue;
+    loadVenue();
+    CHECK(g_venue.x == spot.x && g_venue.y == spot.y);  // kept for next time
+    key(VK_PRIOR);
+    CHECK(g_opponent.valid());  // fights happen at the new spot
+    fake::w.player = kVenue;
+    key(VK_HOME);
+    CHECK(g_venue.x == spot.x);  // not during a fight
     tearDown();
 
     printf(failures ? "FAILED: %d\n" : "PASS\n", failures);
